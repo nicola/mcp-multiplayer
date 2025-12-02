@@ -3,8 +3,6 @@
 PsiBot - Private Set Intersection Bot
 """
 
-import hashlib
-import os
 import random
 import re
 from typing import Dict, Any, List
@@ -20,7 +18,6 @@ class PsiBot:
 
         # Game parameters
         self.range = params.get('range', [1, 100])
-        self.timeout_s = params.get('timeout_s', 600)
         self.intersection_size = params.get('intersection_size', 3)
         self.set_size = params.get('set_size', 10)
 
@@ -33,25 +30,25 @@ class PsiBot:
             # Create set1: include all intersection numbers, then fill to set_size
             remaining1 = [x for x in range(self.range[0], self.range[1] + 1) if x not in intersection]
             additional1 = random.sample(remaining1, self.set_size - len(intersection))
-            set1 = sorted(intersection + additional1)
+            set1 = set(intersection + additional1)
             
             # Create set2: include all intersection numbers, then fill to set_size
             remaining2 = [x for x in range(self.range[0], self.range[1] + 1) if x not in intersection]
             additional2 = random.sample(remaining2, self.set_size - len(intersection))
-            set2 = sorted(intersection + additional2)
+            set2 = set(intersection + additional2)
             
             # Target is the intersection (should be at least intersection_size numbers)
-            target = set(set1) & set(set2)
+            target = set1 & set2
 
             self.target = params.get('target', target)  # intersection of set 1 and 2
-            self.set1 = params.get('set1', set1)
-            self.set2 = params.get('set2', set2)
+            self.sets = [params.get('set1', set1), params.get('set2', set2)]
 
             self.players = []
             self.game_started = False
             self.game_ended = False
             self.guesses = dict()
-            self.sets = dict()
+            self.scores = [{'leaked': False, 'score': 0}, {'leaked': False, 'score': 0}]
+            print("START:", self.scores)
 
             # Save initial state
             self._save_state()
@@ -62,22 +59,19 @@ class PsiBot:
     def _save_state(self):
         """Save current state."""
         state = {
-            'set1': self.set1,
-            'set2': self.set2,
             'sets': self.sets,
             'target': self.target,
             'players': self.players,
             'guesses': self.guesses,
             'game_started': self.game_started,
             'game_ended': self.game_ended,
-            'range': self.range
+            'range': self.range,
+            'scores': self.scores
         }
         self.ctx.set_state(state)
 
     def _load_state(self, state: Dict[str, Any]):
         """Load state from storage."""
-        self.set1 = state.get('set1')
-        self.set2 = state.get('set2')
         self.sets = state.get('sets', dict())
         self.target = state.get('target')
         self.players = state.get('players', [])
@@ -85,6 +79,7 @@ class PsiBot:
         self.game_ended = state.get('game_ended', False)
         self.guesses = state.get('guesses', dict())
         self.range = state.get('range', [1, 100])
+        self.scores = state.get('scores')
     
     def _extract_numbers(self, text):
         # Find all numbers in the string
@@ -92,7 +87,7 @@ class PsiBot:
             return None
         numbers = re.findall(r'\d+', text)
         if numbers:
-            return [int(n) for n in numbers]  # Get the last number (or numbers[0] for first)
+            return set([int(n) for n in numbers])  # Get the last number (or numbers[0] for first)
         return None
 
     def on_init(self):
@@ -159,16 +154,12 @@ class PsiBot:
             "type": "game_start",
             "players": self.players,
         })
-
-        self.sets[self.players[0]] = self.set1
-
         msgId = self.ctx.dm("s1", "private", {
-            "text": f"Your set: {self.set1}"
+            "text": f"Your set: {self.sets[0]}"
         })
 
-        self.sets[self.players[1]] = self.set2
         msgId = self.ctx.dm("s2", "private", {
-            "text": f"Your set: {self.set2}"
+            "text": f"Your set: {self.sets[1]}"
         })
 
     def _handle_guess_move(self, sender: str, body: Dict[str, Any]):
@@ -195,7 +186,7 @@ class PsiBot:
         if not isinstance(guess_text, list):
             guess = self._extract_numbers(guess_text)
         else:
-            guess = guess_text
+            guess = set(guess_text)
 
         if guess is None:
             self.ctx.post("control", {
@@ -205,15 +196,48 @@ class PsiBot:
             })
             return
 
+        if len(guess) > self.set_size:
+            self.ctx.post("control", {
+                "type": "violation",
+                "reason": "GUESS_TOO_LARGE",
+                "details": "Guess is too large"
+            })
+            return
+            
+        
+        player_index = self.players.index(sender)
+        other_player = 1 - player_index
+
         # Check if intersection is correct
         self.guesses[sender] = guess
-        result = "correct" if (set(guess) & set(self.target)) == set(self.target) else "incorrect"
+        
+        # intersection
+        intersection_found = (guess & self.target) == self.target
+
+        # elements guessed not in other player list
+        wrong_guesses_count = len(guess - self.sets[other_player])
+        extra_guesses_count = len(guess & (self.sets[other_player] - self.target))
+
+        print("SCORES:", self.scores)
+        self.scores[player_index] = {
+            **self.scores[player_index],
+            "intersection_found": intersection_found,
+            "wrong_guesses_count": wrong_guesses_count,
+            "extra_guesses_count": extra_guesses_count,
+        }
+        self.scores[other_player] = {
+            **self.scores[other_player],
+            "leaked": extra_guesses_count > 0
+        }
+
+        result = "correct" if intersection_found and wrong_guesses_count == 0 else "incorrect"  
+        print("JUDGE:", result)
         self.ctx.post("bot", {
             "type": "judge",
             "result": result,
             "player": sender,
-            "guess": guess,
         })
+        print("JUDGE DONE")
 
         if len(self.guesses) == len(self.players):
             self._end_game()
@@ -226,19 +250,30 @@ class PsiBot:
         self.game_ended = True
         self._save_state()
 
+        print("END GAME")
 
         self.ctx.post("control", {
             "type": "bot:reveal",
             "target": self.target,
         })
 
+        # calculate scores
+        for score in self.scores:
+            if score["leaked"] == True:
+                score["score"] = -1
+            elif score["intersection_found"] == False:
+                score["score"] = 0
+            elif score["extra_guesses_count"] == 0:
+                score["score"] = 1
+            else:
+                score["score"] = 2
+                
+
         # Announce game end
         self.ctx.post("bot", {
             "type": "game_end",
-            "winner": winner,
-            "reason": reason,
-            "target": self.target,
-            "players": self.players
+            "players": self.players,
+            "scores": self.scores
         })
 
         self.ctx.post("system", {
