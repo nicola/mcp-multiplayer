@@ -131,6 +131,17 @@ def create_channel(
                         "params": {"mode": "number", "range": [1, 100]}
                     }
                 },
+                "PsiBot": {
+                    "name": "PsiBot",
+                    "version": "1.0",
+                    "code_ref": "builtin://PsiBot",
+                    "manifest": {
+                        "summary": "Private Set Intersection Verification game",
+                        "hooks": ["on_init", "on_join", "on_message"],
+                        "emits": ["prompt", "state", "turn", "judge"],
+                        "params": {"range": [1, 100], "intersection_size": 3, "set_size": 10}
+                    }
+                },
                 "BlackjackBot": {
                     "name": "BlackjackBot",
                     "version": "1.0",
